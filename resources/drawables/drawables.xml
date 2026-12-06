@@ -1,0 +1,6 @@
+<drawables xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://developer.garmin.com/downloads/connect-iq/resources.xsd">
+    <!-- Launcher icon is the app's own artwork from the previous project.
+         The scaffold's launcher_icon.svg (24x24) is still in this folder if
+         you would rather use it: filename="launcher_icon.svg" dithering="none" -->
+    <bitmap id="LauncherIcon" filename="fencing.png" />
+</drawables>

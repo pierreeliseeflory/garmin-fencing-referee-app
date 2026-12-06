@@ -1,0 +1,23 @@
+<layout id="MainLayout" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://developer.garmin.com/downloads/connect-iq/resources.xsd">
+    <label id="timer" text="Timer" x="50%" y="15%" font="Gfx.FONT_MEDIUM" justification="Gfx.TEXT_JUSTIFY_CENTER|Gfx.TEXT_JUSTIFY_VCENTER" color="Gfx.COLOR_WHITE" />
+    <label id="timer_point" text="current " x="50%" y="30%" font="Gfx.FONT_SMALL" justification="Gfx.TEXT_JUSTIFY_CENTER|Gfx.TEXT_JUSTIFY_VCENTER" color="Gfx.COLOR_DK_GRAY" />
+    <button x="20%" y="10%" width="60%" height="25%" behavior="onClickTimer"/>
+
+    <label id="points_red" text="Red points" x="20%" y="50%" font="Gfx.FONT_MEDIUM" justification="Gfx.TEXT_JUSTIFY_CENTER|Gfx.TEXT_JUSTIFY_VCENTER" color="Gfx.COLOR_RED" />
+    <button x="15%" y="45%" width="10%" height="10%" behavior="onClickRedPoints"/>
+
+    <label id="yellowcards_red" text="0" x="10%" y="65%" font="Gfx.FONT_SYSTEM_XTINY" color="Gfx.COLOR_WHITE" />
+    <button x="10%" y="65%" width="20" height="30" behavior="onClickRedYellowCard"/>
+
+    <label id="redcards_red" text="0" x="20%" y="65%" font="Gfx.FONT_SYSTEM_XTINY" color="Gfx.COLOR_WHITE" />
+    <button x="20%" y="65%" width="20" height="30" behavior="onClickRedRedCard"/>
+
+    <label id="points_green" text="Red points" x="80%" y="50%" font="Gfx.FONT_MEDIUM" justification="Gfx.TEXT_JUSTIFY_CENTER|Gfx.TEXT_JUSTIFY_VCENTER" color="Gfx.COLOR_GREEN" />
+    <button x="75%" y="45%" width="10%" height="10%" behavior="onClickGreenPoints"/>
+
+    <label id="yellowcards_green" text="0" x="70%" y="65%" font="Gfx.FONT_SYSTEM_XTINY" color="Gfx.COLOR_WHITE" />
+    <button x="70%" y="65%" width="20" height="30" behavior="onClickGreenYellowCard"/>
+
+    <label id="redcards_green" text="0" x="80%" y="65%" font="Gfx.FONT_SYSTEM_XTINY" color="Gfx.COLOR_WHITE" />
+    <button x="80%" y="65%" width="20" height="30" behavior="onClickGreenRedCard"/>
+</layout>

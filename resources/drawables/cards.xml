@@ -1,0 +1,6 @@
+<resources>
+    <drawable-list id="cards" background="Gfx.COLOR_TRANSPARENT">
+        <shape type="rectangle" x="75%" y="60%" width="20" height="30" color="Gfx.COLOR_RED"/>
+        <shape type="rectangle" x="85%" y="60%" width="20" height="30" color="Gfx.COLOR_YELLOW"/>
+    </drawable-list>
+</resources>
