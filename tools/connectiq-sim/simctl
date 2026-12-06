@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# connectiq-sim / simctl — launch the Connect IQ simulator headlessly and screenshot it.
+# Self-contained edit->build->simulate->verify helper for fencing-referee (fr965).
+# See SKILL.md. Never uses pkill -f; kills only pids it recorded.
+set -uo pipefail
+
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Generated state (private HOME, pids, logs, geom) + screenshots live OUTSIDE the
+# source folder so the skill dir stays read-only source. Gitignored. Override: CIQSIM_OUT.
+RUN="${CIQSIM_OUT:-$(cd "$BASE/../.." && pwd)/.ciqsim}"
+HOME_SIM="$RUN/home"
+APP="/workspaces/Garmin/fencing-referee"
+KEY="/workspaces/Garmin/developer_key"
+PRG="$APP/bin/fencingreferee.prg"
+DEV_PUSH="fr965"          # device id for monkeydo push
+DEV_BUILD="fr965_sim"     # device id for the compiler
+DISP="${CIQSIM_DISPLAY:-:97}"
+PORT="${CIQSIM_PORT:-1234}"
+SCREEN_GEOM="${CIQSIM_SCREEN:-1280x1024x24}"
+
+CIQ_REAL="/home/vscode/.Garmin/ConnectIQ"
+SDK="$(cat "$CIQ_REAL/current-sdk.cfg" 2>/dev/null)"
+SDK="${SDK%/}"
+SDK_BIN="$SDK/bin"
+MB="$SDK_BIN/monkeybrains.jar"
+
+mkdir -p "$RUN" "$HOME_SIM"
+SIM_PID_FILE="$RUN/sim.pid"
+XVFB_PID_FILE="$RUN/xvfb.pid"
+PUSH_PID_FILE="$RUN/push.pid"
+GEOM="$RUN/geom.env"
+CONSOLE="$RUN/console.log"
+SIMLOG="$RUN/sim.log"
+
+log() { printf '%s\n' "$*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+# The simulator writes its own true pid to $HOME/Sim-$USER; prefer that.
+sim_pid()  { cat "$HOME_SIM/Sim-$USER" 2>/dev/null || { [ -f "$SIM_PID_FILE" ] && cat "$SIM_PID_FILE" 2>/dev/null; }; }
+xvfb_pid() { [ -f "$XVFB_PID_FILE" ] && cat "$XVFB_PID_FILE" 2>/dev/null; }
+alive()    { local p="$1"; [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+
+# Window id of the simulator on our display. Prefer ownership by the sim pid
+# (_NET_WM_PID), which is title-independent; fall back to a title search.
+win_id() {
+  local sp wid
+  sp="$(sim_pid)"
+  if [ -n "$sp" ]; then
+    wid="$(env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool search --pid "$sp" 2>/dev/null | tr -d '\0' | tail -1)"
+    [ -n "$wid" ] && { printf '%s\n' "$wid"; return 0; }
+  fi
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool search --name "CIQ Simulator" 2>/dev/null | tr -d '\0' | tail -1
+}
+
+setup_home() {
+  local ciq="$HOME_SIM/.Garmin/ConnectIQ"
+  mkdir -p "$ciq"
+  ln -sfn "$CIQ_REAL/Sdks"    "$ciq/Sdks"
+  ln -sfn "$CIQ_REAL/Devices" "$ciq/Devices"
+  ln -sfn "$CIQ_REAL/Fonts"   "$ciq/Fonts"
+  cp -f "$CIQ_REAL/current-sdk.cfg" "$ciq/current-sdk.cfg"
+  [ -f "$CIQ_REAL/sdkmanager-location.cfg" ] && cp -f "$CIQ_REAL/sdkmanager-location.cfg" "$ciq/"
+  # Private window/device config so we never clobber the user's simulator.ini.
+  if [ ! -f "$ciq/simulator.ini" ]; then
+    cat > "$ciq/simulator.ini" <<EOF
+LastUsedDevice=$DEV_PUSH
+LandscapeDisplay=0
+LastFplVersion=9
+ConstellationConfig=All SKUs
+WindowX=0
+WindowY=0
+WindowWidth=734
+WindowHeight=980
+EOF
+  fi
+}
+
+ensure_xvfb() {
+  # Reuse any Xvfb already serving our display (ours or a peer's); else start one.
+  if env -u WAYLAND_DISPLAY DISPLAY="$DISP" xwininfo -root >/dev/null 2>&1; then
+    return 0
+  fi
+  setsid nohup Xvfb "$DISP" -screen 0 "$SCREEN_GEOM" -nolisten tcp >"$RUN/xvfb.log" 2>&1 </dev/null &
+  echo $! > "$XVFB_PID_FILE"
+  local i
+  for i in $(seq 1 30); do
+    env -u WAYLAND_DISPLAY DISPLAY="$DISP" xwininfo -root >/dev/null 2>&1 && return 0
+    sleep 0.3
+  done
+  die "Xvfb $DISP failed to start (see $RUN/xvfb.log)"
+}
+
+cmd_start() {
+  [ -x "$SDK_BIN/simulator" ] || die "simulator not found at $SDK_BIN"
+  if alive "$(sim_pid)"; then log "simulator already running (pid $(sim_pid))"; cmd_status; return 0; fi
+  setup_home
+  ensure_xvfb
+  # Remove a stale pidfile in our private HOME so the Sim-\$USER guard passes.
+  rm -f "$HOME_SIM/Sim-$USER" 2>/dev/null
+  log "Starting simulator on $DISP (HOME=$HOME_SIM, shell port $PORT)..."
+  setsid nohup env -u WAYLAND_DISPLAY DISPLAY="$DISP" HOME="$HOME_SIM" SHELL_SERVER_PORT="$PORT" \
+    "$SDK_BIN/simulator" >"$SIMLOG" 2>&1 </dev/null &
+  echo $! > "$SIM_PID_FILE"
+  # Cold start can take >45s to bind the shell port; poll up to 90s.
+  local i wid=""
+  for i in $(seq 1 180); do
+    alive "$(sim_pid)" || { log "simulator died; tail of $RUN/sim.log:"; tail -20 "$SIMLOG" >&2; die "simulator exited"; }
+    wid="$(win_id)"
+    if [ -n "$wid" ] && port_open; then break; fi
+    sleep 0.5
+  done
+  [ -n "$wid" ] || die "no simulator window appeared (see $RUN/sim.log)"
+  log "Window id: $wid"
+  cmd_status
+}
+
+port_open() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { exec 3>&- 3<&-; return 0; }
+  return 1
+}
+
+cmd_stop() {
+  local p
+  p="$(sim_pid)";  if alive "$p"; then kill "$p" 2>/dev/null && log "killed simulator $p"; fi
+  p="$(cat "$PUSH_PID_FILE" 2>/dev/null)"; if alive "$p"; then kill "$p" 2>/dev/null && log "killed push $p"; fi
+  p="$(xvfb_pid)"; if alive "$p"; then kill "$p" 2>/dev/null && log "killed Xvfb $p"; fi
+  rm -f "$SIM_PID_FILE" "$PUSH_PID_FILE" "$XVFB_PID_FILE"
+}
+
+cmd_status() {
+  local sp xp wid
+  sp="$(sim_pid)"; xp="$(xvfb_pid)"; wid="$(win_id)"
+  printf 'display      : %s\n' "$DISP"
+  printf 'shell port   : %s (%s)\n' "$PORT" "$(port_open && echo open || echo closed)"
+  printf 'simulator    : pid=%s %s\n' "${sp:-none}" "$(alive "$sp" && echo alive || echo dead)"
+  printf 'xvfb         : pid=%s %s\n' "${xp:-none}" "$(alive "$xp" && echo alive || echo dead)"
+  printf 'window id    : %s\n' "${wid:-none}"
+  printf 'private HOME : %s\n' "$HOME_SIM"
+  printf 'prg          : %s\n' "$PRG"
+  [ -f "$GEOM" ] && { echo 'geometry     :'; sed 's/^/  /' "$GEOM"; }
+}
+
+cmd_build() {
+  ( cd "$APP" && java -Xms1g -Dfile.encoding=UTF-8 -Dapple.awt.UIElement=true \
+      -jar "$MB" -o "$PRG" -f "$APP/monkey.jungle" -y "$KEY" -d "$DEV_BUILD" -w )
+}
+
+cmd_push() {
+  alive "$(sim_pid)" || die "simulator not running; ./simctl start first"
+  cmd_build || die "build failed"
+  log "Pushing $PRG to $DEV_PUSH (console -> $RUN/console.log)..."
+  : > "$CONSOLE"
+  setsid nohup env -u WAYLAND_DISPLAY DISPLAY="$DISP" HOME="$HOME_SIM" \
+    java -classpath "$MB" com.garmin.monkeybrains.monkeydodeux.MonkeyDoDeux \
+      -f "$PRG" -d "$DEV_PUSH" -s "$SDK_BIN/shell" >"$CONSOLE" 2>&1 </dev/null &
+  echo $! > "$PUSH_PID_FILE"
+  # Give the push a moment, then show early console output.
+  sleep 6
+  log "--- console.log (head) ---"; head -30 "$CONSOLE" >&2
+}
+
+# Derive the framebuffer rect from the live window geometry + device json.
+cmd_calib() {
+  local wid; wid="$(win_id)"; [ -n "$wid" ] || die "no window; start first"
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" python3 - "$wid" "$CIQ_REAL/Devices/$DEV_PUSH/simulator.json" "$GEOM" <<'PY'
+import json, subprocess, sys
+wid, devjson, out = sys.argv[1], sys.argv[2], sys.argv[3]
+info = subprocess.run(["xwininfo","-id",wid], capture_output=True, text=True,
+                      env={"DISPLAY":__import__("os").environ.get("DISPLAY",""),"PATH":"/usr/bin:/bin"}).stdout
+def g(k):
+    for line in info.splitlines():
+        if line.strip().startswith(k): return int(line.split()[-1])
+    return 0
+wx, wy = g("Absolute upper-left X"), g("Absolute upper-left Y")
+ww, wh = g("Width"), g("Height")
+d = json.load(open(devjson))
+loc = d["display"]["location"]
+# fr965.png artwork is 682x913. At natural zoom the loaded window is 682x960
+# and the artwork sits at offset (1,26) (menu bar above, status bar below).
+# For other window sizes, scale uniformly from the natural width.
+NAT_W, NAT_H = 682, 960
+if (ww, wh) == (NAT_W, NAT_H):
+    ox, oy, s = 1, 26, 1.0
+else:
+    s = ww / NAT_W
+    ox, oy = round(1*s), round(26*s)
+dx, dy = round(ox + loc["x"]*s), round(oy + loc["y"]*s)
+dw, dh = round(loc["width"]*s), round(loc["height"]*s)
+lines = [f"WIN_ID={wid}", f"WIN_X={wx}", f"WIN_Y={wy}", f"WIN_W={ww}", f"WIN_H={wh}",
+         f"SCALE={s}", f"ART_OX={ox}", f"ART_OY={oy}",
+         f"DISPLAY_X={dx}", f"DISPLAY_Y={dy}", f"DISPLAY_W={dw}", f"DISPLAY_H={dh}"]
+open(out,"w").write("\n".join(lines)+"\n")
+print("\n".join(lines))
+PY
+}
+
+refresh_geom() { cmd_calib >/dev/null 2>&1; . "$GEOM"; }
+
+cmd_shot() {
+  local wid; wid="$(win_id)"; [ -n "$wid" ] || die "no window; start first"
+  local name="${1:-frame}"
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" import -window "$wid" "$RUN/$name.png" 2>/dev/null \
+    || die "import failed"
+  # Geometry depends on the loaded window size (grey panel before push vs 682x960
+  # after), so refresh from the live window rather than trusting a stale cache.
+  refresh_geom
+  convert "$RUN/$name.png" -crop "${DISPLAY_W}x${DISPLAY_H}+${DISPLAY_X}+${DISPLAY_Y}" +repage "$RUN/screen.png" 2>/dev/null
+  log "wrote $RUN/$name.png and $RUN/screen.png"
+}
+
+cmd_key() {
+  local wid; wid="$(win_id)"; [ -n "$wid" ] || die "no window"
+  # The simulator only delivers keys when the pointer is over the window AND it
+  # has X input focus; XSendEvent (key --window) is ignored, so use XTest.
+  refresh_geom
+  local cx=$(( DISPLAY_X + DISPLAY_W/2 )) cy=$(( DISPLAY_Y + DISPLAY_H/2 ))
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool mousemove --window "$wid" "$cx" "$cy" 2>/dev/null
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool windowfocus "$wid" 2>/dev/null
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool key --clearmodifiers "$@"
+}
+
+cmd_click() {
+  local wid; wid="$(win_id)"; [ -n "$wid" ] || die "no window"
+  local x="$1" y="$2"
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool windowfocus "$wid" 2>/dev/null
+  env -u WAYLAND_DISPLAY DISPLAY="$DISP" xdotool mousemove --window "$wid" "$x" "$y" click 1
+}
+
+# tap in display (framebuffer) coordinates 0..454
+cmd_tap() {
+  refresh_geom
+  local x=$(( DISPLAY_X + $1 )) y=$(( DISPLAY_Y + $2 ))
+  cmd_click "$x" "$y"
+}
+
+# Hardware buttons go through keys: synthetic mouse clicks on the button rects
+# do not register with the simulator.
+cmd_button() {
+  local sym
+  case "$(echo "$1" | tr '[:upper:]' '[:lower:]')" in
+    enter) sym=Return ;;
+    up)    sym=Up ;;
+    menu)  sym=Menu ;;
+    down)  sym=Down ;;
+    esc)   sym=Escape ;;
+    *) die "unknown button $1 (enter|up|menu|down|esc)" ;;
+  esac
+  cmd_key "$sym"
+}
+
+case "${1:-help}" in
+  start)  cmd_start ;;
+  stop)   cmd_stop ;;
+  status) cmd_status ;;
+  build)  cmd_build ;;
+  push)   cmd_push ;;
+  shot)   shift; cmd_shot "${1:-frame}" ;;
+  calib)  cmd_calib ;;
+  key)    shift; cmd_key "$@" ;;
+  click)  shift; cmd_click "$@" ;;
+  tap)    shift; cmd_tap "$@" ;;
+  button) shift; cmd_button "$@" ;;
+  help|*) sed -n '2,4p' "$0"; cat <<EOF
+
+Usage: ./simctl <command>
+  start            launch Xvfb + simulator (private HOME, port $PORT)
+  stop             kill only the simulator/Xvfb this tool started
+  status           show pids, port, window id, cached geometry
+  build            compile bin/fencingreferee.prg
+  push             build + push to the running simulator (console -> .ciqsim/console.log)
+  shot [name]      capture window -> .ciqsim/<name>.png (+ .ciqsim/screen.png framebuffer crop)
+  calib            recompute .ciqsim/geom.env from window + device json
+  key <keysym>     send a key to the window (e.g. Menu, Escape, Return, Up, Down)
+  click <x> <y>    click window-relative pixel
+  tap <x> <y>      tap framebuffer-relative pixel (0..454)
+  button <id>      press a hardware button via key (enter|up|menu|down|esc)
+EOF
+  ;;
+esac
